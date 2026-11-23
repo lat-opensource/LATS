@@ -8,6 +8,7 @@
 #define _HAMT_INTERNAL_H_
 
 #include "hamt-cpu.h"
+#include "qemu/bitops.h"
 #include "qemu/typedefs.h"
 
 typedef enum {
@@ -46,6 +47,12 @@ typedef enum {
     OPC_FST_D    = 0x2BC00000,
     OPC_VLD      = 0x2C000000,
     OPC_VST      = 0x2C400000,
+    OPC_XVLD     = 0x2C800000,
+    OPC_XVST     = 0x2CC00000,
+    OPC_VLDX     = 0x38400000,
+    OPC_VSTX     = 0x38440000,
+    OPC_XVLDX    = 0x38480000,
+    OPC_XVSTX    = 0x384C0000,
     OPC_VSTELM_D = 0x31000000, //This opc covers VSTELM_D and VSTELM_W
 
     OPC_LL_W        = 0b00100000 << 24,
@@ -108,6 +115,81 @@ typedef enum {
     OPC_AMMIN_DB_DU = 0b00111000011100011 << 15,
 } ld_st_inst;
 
+/* Every HAMT MMIO class uses the ordinary signed 12-bit displacement. */
+static inline int hamt_simm12(uint32_t inst)
+{
+    return sextract32(inst, 10, 12);
+}
+
+/* 0: unsupported, 1: scalar base, 2: scalar indexed, 3: PTR,
+ * 4: vector base, 5: vector indexed. */
+int hamt_mmio_inst_type(uint32_t inst);
+
+/* PTR memory instructions use an eight-bit opcode and scaled si14. */
+static inline bool hamt_is_ptr_mem(uint32_t inst)
+{
+    return (inst & 0xfc000000u) == OPC_LDPTR_W;
+}
+
+static inline bool hamt_is_vector_mem(uint32_t inst)
+{
+    uint32_t opc = inst & 0xffc00000u;
+    return opc == OPC_VLD || opc == OPC_VST ||
+           opc == OPC_XVLD || opc == OPC_XVST;
+}
+
+static inline bool hamt_is_vector_indexed_mem(uint32_t inst)
+{
+    return (inst & 0xffff8000u) == OPC_VLDX ||
+           (inst & 0xffff8000u) == OPC_VSTX ||
+           (inst & 0xffff8000u) == OPC_XVLDX ||
+           (inst & 0xffff8000u) == OPC_XVSTX;
+}
+
+static inline int hamt_ptr_offset(uint32_t inst)
+{
+    int imm = (inst >> 10) & 0x3fff;
+    return ((imm ^ 0x2000) - 0x2000) * 4;
+}
+
+static inline uint32_t hamt_indexed_mem_opcode(uint32_t inst)
+{
+    /* The three register fields occupy bits 14:0. Keep bits 17:15 in
+     * the match: other 0x38 instructions share the coarse enum prefix. */
+    switch (inst & 0xffff8000u) {
+    case OPC_LDX_B: return OPC_LD_B;
+    case OPC_LDX_H: return OPC_LD_H;
+    case OPC_LDX_W: return OPC_LD_W;
+    case OPC_LDX_D: return OPC_LD_D;
+    case OPC_LDX_BU: return OPC_LD_BU;
+    case OPC_LDX_HU: return OPC_LD_HU;
+    case OPC_LDX_WU: return OPC_LD_WU;
+    case OPC_STX_B: return OPC_ST_B;
+    case OPC_STX_H: return OPC_ST_H;
+    case OPC_STX_W: return OPC_ST_W;
+    case OPC_STX_D: return OPC_ST_D;
+    case OPC_VLDX: return OPC_VLD;
+    case OPC_VSTX: return OPC_VST;
+    case OPC_XVLDX: return OPC_XVLD;
+    case OPC_XVSTX: return OPC_XVST;
+    default: return 0;
+    }
+}
+
+static inline uint32_t hamt_mem_opcode(uint32_t inst)
+{
+    uint32_t indexed = hamt_indexed_mem_opcode(inst);
+    if (indexed) {
+        return indexed;
+    }
+    switch (inst & 0xff000000u) {
+    case OPC_LDPTR_W: return OPC_LD_W;
+    case OPC_STPTR_W: return OPC_ST_W;
+    case OPC_LDPTR_D: return OPC_LD_D;
+    case OPC_STPTR_D: return OPC_ST_D;
+    default: return inst & 0xffc00000u;
+    }
+}
 #include "loongarch-csr.h"
 
 #define PS_MASK     0x3f000000
